@@ -20,6 +20,7 @@ from .git_tools import (
     short_rev,
 )
 from .github_comments import GitHubCommentError, write_github_comments
+from .github_publish import GitHubPublishError, publish_round_review
 from .human_tool import write_human_comment_template, write_human_prompts
 from .rounds import (
     RoundError,
@@ -66,8 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--force-run-id",
         help="Stable run id for demos/tests. Must be a safe slug.",
     )
-    start.add_argument("--github-repo", help="GitHub repo in owner/name form for comment import.")
-    start.add_argument("--pr", type=int, help="GitHub pull request number for comment import.")
+    start.add_argument("--github-repo", help="GitHub repo in owner/name form for comment import/publish.")
+    start.add_argument("--pr", type=int, help="GitHub pull request number for comment import/publish.")
 
     new_round = subparsers.add_parser("new-round", help="Create the next review round.")
     new_round.add_argument("run_dir", help="Path to an existing review run directory.")
@@ -91,6 +92,24 @@ def build_parser() -> argparse.ArgumentParser:
     comments.add_argument("--round", type=int, help="Round number. Defaults to latest round.")
     comments.add_argument("--github-repo", help="GitHub repo in owner/name form.")
     comments.add_argument("--pr", type=int, help="GitHub pull request number.")
+
+    publish = subparsers.add_parser(
+        "publish-github-review", help="Publish a round review.md to the GitHub PR conversation."
+    )
+    publish.add_argument("run_dir", help="Path to an existing review run directory.")
+    publish.add_argument("--round", type=int, help="Round number. Defaults to latest round.")
+    publish.add_argument("--github-repo", help="GitHub repo in owner/name form.")
+    publish.add_argument("--pr", type=int, help="GitHub pull request number.")
+    publish.add_argument(
+        "--token-env",
+        default="GITHUB_TOKEN",
+        help="Environment variable containing a GitHub token. GH_TOKEN is also accepted.",
+    )
+    publish.add_argument(
+        "--new-comment",
+        action="store_true",
+        help="Always create a new PR comment instead of updating this round's previous comment.",
+    )
 
     return parser
 
@@ -152,6 +171,8 @@ def start_review(args: argparse.Namespace) -> int:
     if manifest.get("github"):
         print("GitHub comments can be imported with:")
         print(f"  agent-reviewer import-github-comments {run_dir} --round 1")
+        print("Round review can be published with:")
+        print(f"  agent-reviewer publish-github-review {run_dir} --round 1")
     print("Next after reviewer responses are filled:")
     print(f"  agent-reviewer aggregate {run_dir} --round 1")
     return 0
@@ -202,23 +223,52 @@ def aggregate_review(args: argparse.Namespace) -> int:
     return 0
 
 
-def import_github_comments(args: argparse.Namespace) -> int:
-    run_dir = Path(args.run_dir).expanduser().resolve()
-    manifest = read_manifest(run_dir)
+def github_target_from_args(args: argparse.Namespace, manifest: dict[str, object]) -> tuple[str, int]:
     github = manifest.get("github") if isinstance(manifest.get("github"), dict) else {}
     repo = args.github_repo or github.get("repo")
     pr_number = args.pr or github.get("pr")
     if not repo or not pr_number:
         raise SystemExit("Provide --github-repo and --pr, or start the run with them.")
+    return str(repo), int(pr_number)
 
+
+def import_github_comments(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    manifest = read_manifest(run_dir)
+    repo, pr_number = github_target_from_args(args, manifest)
     round_number = args.round or latest_round_number(run_dir)
     round_dir = get_round_dir(run_dir, round_number)
     output_path = round_dir / "github_comments.md"
     try:
-        write_github_comments(output_path, repo=str(repo), pr_number=int(pr_number))
+        write_github_comments(output_path, repo=repo, pr_number=pr_number)
     except GitHubCommentError as exc:
         raise SystemExit(f"GitHub comment import failed: {exc}") from exc
     print(f"Imported GitHub comments: {output_path}")
+    return 0
+
+
+def publish_github_review(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    manifest = read_manifest(run_dir)
+    repo, pr_number = github_target_from_args(args, manifest)
+    round_number = args.round or latest_round_number(run_dir)
+    review_path = get_round_dir(run_dir, round_number) / "review.md"
+    try:
+        published = publish_round_review(
+            repo=repo,
+            pr_number=pr_number,
+            run_id=str(manifest["run_id"]),
+            round_number=round_number,
+            review_path=review_path,
+            token_env=args.token_env,
+            update_existing=not args.new_comment,
+        )
+    except GitHubPublishError as exc:
+        raise SystemExit(f"GitHub publish failed: {exc}") from exc
+    print(
+        f"{published.action.capitalize()} GitHub PR comment "
+        f"#{published.comment_id}: {published.html_url or '(no URL returned)'}"
+    )
     return 0
 
 
@@ -325,6 +375,8 @@ def main() -> int:
             return aggregate_review(args)
         if args.command == "import-github-comments":
             return import_github_comments(args)
+        if args.command == "publish-github-review":
+            return publish_github_review(args)
     except RoundError as exc:
         raise SystemExit(str(exc)) from exc
     parser.error(f"unknown command: {args.command}")

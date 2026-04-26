@@ -57,6 +57,10 @@ agent-review/<run-id>/synthesis
 
 The synthesis branch is the only branch intended for human merge review.
 
+## GitHub Publishing
+
+The final output of each round should go back to GitHub. The first publishing target is a single PR conversation comment per round, updated in place with an invisible marker. Inline comments are a later layer because they require diff position mapping and tighter validation.
+
 ## Output Quality Bar
 
 Every finding should answer four questions:
@@ -67,4 +71,5 @@ Every finding should answer four questions:
 - What would make it better?
 
 Findings without a concrete failure mode, location, or action should stay in the reviewer summary instead of becoming inline review comments.
+
 

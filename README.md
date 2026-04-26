@@ -54,7 +54,7 @@ runs/algorithms/<run-id>/
 
 ## GitHub Comment Import
 
-Importing PR comments currently uses the GitHub CLI (gh). Install and authenticate it before running gent-reviewer import-github-comments.
+Importing PR comments currently uses the GitHub CLI (`gh`). Install and authenticate it before running `agent-reviewer import-github-comments`. Publishing review comments uses the GitHub REST API directly with `GITHUB_TOKEN` or `GH_TOKEN`.
 
 ## Where You Leave Comments
 
@@ -81,6 +81,24 @@ The merged review is written to:
 ```text
 runs/algorithms/<run-id>/rounds/001/review.md
 ```
+
+## Publish Back To GitHub
+
+Set a token with permission to comment on the PR:
+
+```bash
+set GITHUB_TOKEN=ghp_...
+```
+
+Then publish the round review to the PR conversation:
+
+```bash
+agent-reviewer publish-github-review runs/algorithms/<run-id> --round 1
+```
+
+The publisher adds an invisible round marker and updates the same comment when
+rerun, so repeated publishes refine the round instead of spamming the PR.
+Use `--new-comment` only when you intentionally want another PR comment.
 
 ## Start Another Round
 
@@ -122,4 +140,6 @@ Available reviewers:
 - `performance`
 - `maintainability`
 - `security`
+
+
 
