@@ -12,11 +12,18 @@ class GitError(RuntimeError):
     """Raised when a git command fails."""
 
 
+def git_command(root: Path, args: list[str]) -> list[str]:
+    """Build a git command that trusts only the working repo path for this call."""
+
+    safe_root = root.resolve().as_posix()
+    return ["git", "-c", f"safe.directory={safe_root}", *args]
+
+
 def run_git(root: Path, args: list[str]) -> str:
     """Run git in root and return stdout."""
 
     proc = subprocess.run(
-        ["git", *args],
+        git_command(root, args),
         cwd=root,
         check=False,
         capture_output=True,
@@ -39,7 +46,7 @@ def short_rev(root: Path, ref: str) -> str:
 
 def ref_exists(root: Path, ref: str) -> bool:
     proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", ref],
+        git_command(root, ["rev-parse", "--verify", "--quiet", ref]),
         cwd=root,
         check=False,
         capture_output=True,
@@ -82,7 +89,7 @@ def changed_files(root: Path, base: str, head: str) -> list[str]:
 
 def branch_exists(root: Path, name: str) -> bool:
     proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", name],
+        git_command(root, ["rev-parse", "--verify", "--quiet", name]),
         cwd=root,
         check=False,
         capture_output=True,
@@ -112,7 +119,7 @@ def create_agent_branches(
     except GitError:
         for branch_name in created:
             subprocess.run(
-                ["git", "branch", "-D", branch_name],
+                git_command(root, ["branch", "-D", branch_name]),
                 cwd=root,
                 check=False,
                 capture_output=True,
