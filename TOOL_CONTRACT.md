@@ -18,6 +18,13 @@ Good human calls are small and answerable:
 
 Avoid asking the human to do bulk diff reading unless that is the point of the run. The coordinator should package the question so the human can answer with leverage.
 
+
+## Human Comments
+
+Preferred human comments live in the GitHub PR UI. The coordinator imports those comments into the active round as `github_comments.md` so agents can use them as context without scraping the browser.
+
+Local `human.md` files are still created for notes that should not be posted to GitHub or for offline runs.
+
 ## Agent Tools
 
 Use agents for focused, parallel work. Each agent gets one lens and one output schema.
@@ -60,3 +67,4 @@ Every finding should answer four questions:
 - What would make it better?
 
 Findings without a concrete failure mode, location, or action should stay in the reviewer summary instead of becoming inline review comments.
+

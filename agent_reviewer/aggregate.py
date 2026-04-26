@@ -1,4 +1,4 @@
-"""Merge reviewer reports into a single review artifact."""
+﻿"""Merge reviewer reports into a single review artifact."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class FindingGroup:
 
 
 def group_findings(reports: list[ReviewReport]) -> list[FindingGroup]:
-    """Group likely-duplicate findings by location and normalized title."""
+    """Group likely-duplicate findings by normalized location and title."""
 
     grouped: dict[tuple[str, int | None, str], list[Finding]] = defaultdict(list)
     for report in reports:
@@ -48,23 +48,24 @@ def group_findings(reports: list[ReviewReport]) -> list[FindingGroup]:
     return sorted(
         groups,
         key=lambda group: (
-            severity_rank(group.severity),
-            len(group.agents),
+            -severity_rank(group.severity),
+            -len(group.agents),
             group.representative.file,
             group.representative.line or 0,
         ),
-        reverse=True,
     )
 
 
 def render_markdown(
     *,
     run_id: str,
+    round_number: int,
     base: str,
     head: str,
     reports: list[ReviewReport],
     expected_agents: list[str],
     changed_files: list[str],
+    load_errors: list[str],
 ) -> str:
     """Render the merged review as Markdown."""
 
@@ -73,7 +74,7 @@ def render_markdown(
     groups = group_findings(reports)
 
     lines: list[str] = [
-        f"# Agent Review: {run_id}",
+        f"# Agent Review: {run_id} / Round {round_number:03d}",
         "",
         f"- Base: `{base}`",
         f"- Head: `{head}`",
@@ -81,6 +82,11 @@ def render_markdown(
         f"- Changed files: {len(changed_files)}",
         "",
     ]
+
+    if load_errors:
+        lines.extend(["## Response Issues", ""])
+        lines.extend(f"- {error}" for error in load_errors)
+        lines.append("")
 
     if missing_agents:
         lines.extend(
@@ -139,25 +145,28 @@ def render_markdown(
 
 def write_review_markdown(
     *,
-    run_dir: Path,
+    output_dir: Path,
+    run_id: str,
+    round_number: int,
     reports: list[ReviewReport],
     expected_agents: list[str],
     changed_files: list[str],
     base: str,
     head: str,
+    load_errors: list[str],
 ) -> Path:
-    """Write the merged review Markdown into the run directory."""
+    """Write the merged review Markdown into the round directory."""
 
-    run_id = run_dir.name
     markdown = render_markdown(
         run_id=run_id,
+        round_number=round_number,
         base=base,
         head=head,
         reports=reports,
         expected_agents=expected_agents,
         changed_files=changed_files,
+        load_errors=load_errors,
     )
-    output_path = run_dir / "review.md"
+    output_path = output_dir / "review.md"
     output_path.write_text(markdown, encoding="utf-8")
     return output_path
-

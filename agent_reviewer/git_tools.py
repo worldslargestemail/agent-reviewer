@@ -1,4 +1,4 @@
-"""Small git wrapper used by the agent reviewer CLI."""
+﻿"""Small git wrapper used by the agent reviewer CLI."""
 
 from __future__ import annotations
 
@@ -35,6 +35,24 @@ def repo_root(cwd: Path) -> Path:
 
 def short_rev(root: Path, ref: str) -> str:
     return run_git(root, ["rev-parse", "--short", ref]).strip()
+
+
+def ref_exists(root: Path, ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", ref],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def default_base_ref(root: Path) -> str:
+    for ref in ("main", "master"):
+        if ref_exists(root, ref):
+            return ref
+    raise GitError("Could not infer base ref; pass --base explicitly.")
 
 
 def remote_url(root: Path) -> str | None:
@@ -82,11 +100,23 @@ def create_agent_branches(
     """Create one local branch per reviewer at start_point."""
 
     branches: dict[str, str] = {}
-    for reviewer in reviewers:
-        branch_name = f"agent-review/{run_id}/{reviewer.name}"
-        if branch_exists(root, branch_name):
-            raise GitError(f"branch already exists: {branch_name}")
-        run_git(root, ["branch", branch_name, start_point])
-        branches[reviewer.name] = branch_name
+    created: list[str] = []
+    try:
+        for reviewer in reviewers:
+            branch_name = f"agent-review/{run_id}/{reviewer.name}"
+            if branch_exists(root, branch_name):
+                raise GitError(f"branch already exists: {branch_name}")
+            run_git(root, ["branch", branch_name, start_point])
+            created.append(branch_name)
+            branches[reviewer.name] = branch_name
+    except GitError:
+        for branch_name in created:
+            subprocess.run(
+                ["git", "branch", "-D", branch_name],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        raise
     return branches
-

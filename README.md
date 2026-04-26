@@ -1,59 +1,103 @@
-﻿# Agent Reviewer Prototype
+﻿# Agent Reviewer
 
-This is a local MVP for dispatching focused reviewer agents and merging their
-perspectives into one review.
+A local, human-in-the-loop reviewer coordinator.
 
-The first backend treats a human as the tool: it writes one prompt per reviewer
-and one JSON response template per reviewer. A person, LLM, or later worker
-process can fill those responses. The aggregator then deduplicates findings and
-writes a single `review.md`.
+The tool lives outside the repositories it reviews. By default it writes review
+runs under this repo's ignored `runs/` directory, so target repositories stay
+clean.
 
-## Start A Review
+## Install For Local Use
+
+From `D:\agent-reviewer`:
 
 ```bash
-python -m agent_reviewer.dispatch start --base main --head HEAD
+python -m pip install -e .
 ```
 
-This creates:
+That gives you the `agent-reviewer` command. You can also run the module form
+from this source tree:
+
+```bash
+python -m agent_reviewer.dispatch --help
+```
+
+## Start Round 1
+
+```bash
+agent-reviewer start --repo D:\algorithms --base main --head HEAD
+```
+
+If `--base` is omitted, the tool uses `main` when present, then `master`.
+
+This creates a run like:
 
 ```text
-.agent-reviews/<run-id>/
+runs/algorithms/<run-id>/
   diff.patch
   manifest.json
-  prompts/
-    correctness.md
-    tests.md
-    performance.md
-    maintainability.md
-    security.md
-  responses/
-    correctness.json
-    tests.json
-    performance.json
-    maintainability.json
-    security.json
+  rounds/
+    001/
+      human.md
+      prompts/
+        correctness.md
+        tests.md
+        performance.md
+        maintainability.md
+        security.md
+      responses/
+        correctness.json
+        tests.json
+        performance.json
+        maintainability.json
+        security.json
 ```
 
-Fill any response JSON files using the schema in the prompt.
+## GitHub Comment Import
 
-## Merge Perspectives
+Importing PR comments currently uses the GitHub CLI (gh). Install and authenticate it before running gent-reviewer import-github-comments.
+
+## Where You Leave Comments
+
+Leave your notes in the active round's `human.md` file:
+
+```text
+runs/<repo-name>/<run-id>/rounds/001/human.md
+```
+
+Those comments are the human-tool input for the next review round. Keep them as
+plain Markdown: questions, decisions, severity calibration, things agents missed,
+or instructions for the next pass.
+
+## Merge Agent Responses
+
+After reviewer JSON files are filled in:
 
 ```bash
-python -m agent_reviewer.dispatch aggregate .agent-reviews/<run-id>
+agent-reviewer aggregate runs/algorithms/<run-id> --round 1
 ```
 
 The merged review is written to:
 
 ```text
-.agent-reviews/<run-id>/review.md
+runs/algorithms/<run-id>/rounds/001/review.md
 ```
+
+## Start Another Round
+
+```bash
+agent-reviewer new-round runs/algorithms/<run-id>
+```
+
+The next round prompt points agents at the previous round's `review.md` and the
+previous `human.md`, so each pass can respond to what happened before.
 
 ## Optional Local Branches
 
-For patch-producing reviewers, create one local branch per reviewer:
+For patch-producing reviewers, create one local branch per reviewer in the
+reviewed repo:
 
 ```bash
-python -m agent_reviewer.dispatch start --base main --head HEAD --branch-mode local
+agent-reviewer start --repo D:\algorithms --base main --head HEAD --branch-mode local
 ```
 
 Branches use this shape:
@@ -68,7 +112,7 @@ them, or push them.
 ## Select Reviewers
 
 ```bash
-python -m agent_reviewer.dispatch start --agent correctness --agent tests
+agent-reviewer start --repo D:\algorithms --agent correctness --agent tests
 ```
 
 Available reviewers:

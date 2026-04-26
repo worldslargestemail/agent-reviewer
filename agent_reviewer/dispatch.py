@@ -1,4 +1,4 @@
-"""CLI entrypoint for the agent reviewer prototype."""
+﻿"""CLI entrypoint for the agent reviewer prototype."""
 
 from __future__ import annotations
 
@@ -13,16 +13,26 @@ from .git_tools import (
     GitError,
     changed_files,
     create_agent_branches,
+    default_base_ref,
     diff_text,
     remote_url,
     repo_root,
     short_rev,
 )
-from .human_tool import write_human_prompts
-from .schema import ReviewReport, load_reports
+from .github_comments import GitHubCommentError, write_github_comments
+from .human_tool import write_human_comment_template, write_human_prompts
+from .rounds import (
+    RoundError,
+    create_round_dirs,
+    default_run_parent,
+    get_round_dir,
+    latest_round_number,
+    validate_slug,
+)
+from .schema import load_reports
 
 
-DEFAULT_OUTPUT_DIR = ".agent-reviews"
+DEFAULT_HEAD = "HEAD"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,9 +42,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    start = subparsers.add_parser("start", help="Create a new review run.")
-    start.add_argument("--base", default="main", help="Base ref to diff against.")
-    start.add_argument("--head", default="HEAD", help="Head ref to review.")
+    start = subparsers.add_parser("start", help="Create a new review run and round 001.")
+    start.add_argument("--repo", default=".", help="Target git repository to review.")
+    start.add_argument("--base", help="Base ref to diff against. Defaults to main, then master.")
+    start.add_argument("--head", default=DEFAULT_HEAD, help="Head ref to review.")
     start.add_argument(
         "--agent",
         action="append",
@@ -43,47 +54,64 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start.add_argument(
         "--output-dir",
-        default=DEFAULT_OUTPUT_DIR,
-        help="Directory where review runs are written.",
+        help="Directory for review runs. Defaults to this tool repo's runs/<repo-name>.",
     )
     start.add_argument(
         "--branch-mode",
         choices=("none", "local"),
         default="none",
-        help="Use 'local' to create one local branch per reviewer.",
+        help="Use 'local' to create one local branch per reviewer in the target repo.",
     )
     start.add_argument(
         "--force-run-id",
-        help="Stable run id for demos/tests. Normally generated automatically.",
+        help="Stable run id for demos/tests. Must be a safe slug.",
+    )
+    start.add_argument("--github-repo", help="GitHub repo in owner/name form for comment import.")
+    start.add_argument("--pr", type=int, help="GitHub pull request number for comment import.")
+
+    new_round = subparsers.add_parser("new-round", help="Create the next review round.")
+    new_round.add_argument("run_dir", help="Path to an existing review run directory.")
+    new_round.add_argument(
+        "--agent",
+        action="append",
+        dest="agents",
+        help="Reviewer to dispatch this round. Defaults to the run's original reviewers.",
     )
 
     aggregate = subparsers.add_parser(
-        "aggregate", help="Merge reviewer JSON responses into review.md."
+        "aggregate", help="Merge reviewer JSON responses into the round review.md."
     )
     aggregate.add_argument("run_dir", help="Path to an existing review run directory.")
+    aggregate.add_argument("--round", type=int, help="Round number. Defaults to latest round.")
+
+    comments = subparsers.add_parser(
+        "import-github-comments", help="Import GitHub PR comments into a round."
+    )
+    comments.add_argument("run_dir", help="Path to an existing review run directory.")
+    comments.add_argument("--round", type=int, help="Round number. Defaults to latest round.")
+    comments.add_argument("--github-repo", help="GitHub repo in owner/name form.")
+    comments.add_argument("--pr", type=int, help="GitHub pull request number.")
 
     return parser
 
 
 def start_review(args: argparse.Namespace) -> int:
-    cwd = Path.cwd()
+    target = Path(args.repo).expanduser().resolve()
     try:
-        root = repo_root(cwd)
+        root = repo_root(target)
+        base = args.base or default_base_ref(root)
         head_short = short_rev(root, args.head)
-        diff = diff_text(root, args.base, args.head)
-        files = changed_files(root, args.base, args.head)
+        diff = diff_text(root, base, args.head)
+        files = changed_files(root, base, args.head)
         origin = remote_url(root)
     except GitError as exc:
         raise SystemExit(f"git error: {exc}") from exc
 
     reviewers = select_reviewers(args.agents)
-    run_id = args.force_run_id or make_run_id(head_short)
-    run_dir = root / args.output_dir / run_id
-    prompts_dir = run_dir / "prompts"
-    responses_dir = run_dir / "responses"
+    run_id = validate_slug(args.force_run_id or make_run_id(head_short), label="run id")
+    run_parent = default_run_parent(root, args.output_dir)
+    run_dir = run_parent / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
-    prompts_dir.mkdir()
-    responses_dir.mkdir()
 
     diff_path = run_dir / "diff.patch"
     diff_path.write_text(diff, encoding="utf-8")
@@ -99,53 +127,131 @@ def start_review(args: argparse.Namespace) -> int:
         run_id=run_id,
         repo_root=root,
         remote=origin,
-        base=args.base,
+        base=base,
         head=args.head,
         head_short=head_short,
         reviewers=reviewers,
         changed_files=files,
         branch_mode=args.branch_mode,
         branches=branches,
+        github_repo=args.github_repo,
+        pr_number=args.pr,
     )
-    manifest_path = run_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
-    write_human_prompts(
-        prompts_dir=prompts_dir,
-        responses_dir=responses_dir,
-        diff_path=diff_path,
-        reviewers=reviewers,
+    write_manifest(run_dir, manifest)
+    round_dir = initialize_round(
+        run_dir=run_dir,
         manifest=manifest,
+        reviewers=reviewers,
+        round_number=1,
+        diff_path=diff_path,
     )
 
     print(f"Created review run: {run_dir}")
-    print(f"Prompts: {prompts_dir}")
-    print(f"Responses: {responses_dir}")
-    print("Next: fill response JSON files, then run:")
-    print(f"  python -m tools.agent_reviewer.dispatch aggregate {run_dir}")
+    print(f"Round 001: {round_dir}")
+    print(f"Human comments: {round_dir / 'human.md'}")
+    if manifest.get("github"):
+        print("GitHub comments can be imported with:")
+        print(f"  agent-reviewer import-github-comments {run_dir} --round 1")
+    print("Next after reviewer responses are filled:")
+    print(f"  agent-reviewer aggregate {run_dir} --round 1")
+    return 0
+
+
+def new_review_round(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    manifest = read_manifest(run_dir)
+    round_number = latest_round_number(run_dir) + 1
+    reviewers = select_reviewers(args.agents or [agent["name"] for agent in manifest["reviewers"]])
+    previous_round = get_round_dir(run_dir, round_number - 1)
+    previous_review = previous_round / "review.md"
+    round_dir = initialize_round(
+        run_dir=run_dir,
+        manifest=manifest,
+        reviewers=reviewers,
+        round_number=round_number,
+        diff_path=run_dir / "diff.patch",
+        previous_review_path=previous_review if previous_review.exists() else None,
+    )
+    print(f"Created round {round_number:03d}: {round_dir}")
+    print(f"Human comments: {round_dir / 'human.md'}")
     return 0
 
 
 def aggregate_review(args: argparse.Namespace) -> int:
-    run_dir = Path(args.run_dir).resolve()
-    manifest_path = run_dir / "manifest.json"
-    if not manifest_path.exists():
-        raise SystemExit(f"missing manifest: {manifest_path}")
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    manifest = read_manifest(run_dir)
+    round_number = args.round or latest_round_number(run_dir)
+    round_dir = get_round_dir(run_dir, round_number)
     expected_agents = [agent["name"] for agent in manifest["reviewers"]]
-    reports = load_reports(run_dir / "responses")
+    result = load_reports(round_dir / "responses", expected_agents)
     output_path = write_review_markdown(
-        run_dir=run_dir,
-        reports=reports,
+        output_dir=round_dir,
+        run_id=manifest["run_id"],
+        round_number=round_number,
+        reports=list(result.reports),
         expected_agents=expected_agents,
         changed_files=manifest.get("changed_files", []),
         base=manifest["base"],
         head=manifest["head"],
+        load_errors=list(result.errors),
     )
     print(f"Wrote merged review: {output_path}")
-    print(f"Loaded reports: {len(reports)} / {len(expected_agents)}")
+    print(f"Loaded reports: {len(result.reports)} / {len(expected_agents)}")
+    if result.errors:
+        print(f"Response issues: {len(result.errors)}")
     return 0
+
+
+def import_github_comments(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    manifest = read_manifest(run_dir)
+    github = manifest.get("github") if isinstance(manifest.get("github"), dict) else {}
+    repo = args.github_repo or github.get("repo")
+    pr_number = args.pr or github.get("pr")
+    if not repo or not pr_number:
+        raise SystemExit("Provide --github-repo and --pr, or start the run with them.")
+
+    round_number = args.round or latest_round_number(run_dir)
+    round_dir = get_round_dir(run_dir, round_number)
+    output_path = round_dir / "github_comments.md"
+    try:
+        write_github_comments(output_path, repo=str(repo), pr_number=int(pr_number))
+    except GitHubCommentError as exc:
+        raise SystemExit(f"GitHub comment import failed: {exc}") from exc
+    print(f"Imported GitHub comments: {output_path}")
+    return 0
+
+
+def initialize_round(
+    *,
+    run_dir: Path,
+    manifest: dict[str, object],
+    reviewers: list[ReviewerSpec],
+    round_number: int,
+    diff_path: Path,
+    previous_review_path: Path | None = None,
+) -> Path:
+    round_dir, prompts_dir, responses_dir = create_round_dirs(run_dir, round_number)
+    human_comments_path = round_dir / "human.md"
+    github_comments_path = round_dir / "github_comments.md"
+    write_human_comment_template(human_comments_path, round_number=round_number)
+    if manifest.get("github"):
+        github_comments_path.write_text(
+            "# GitHub Comments\n\nRun `agent-reviewer import-github-comments` to populate this file.\n",
+            encoding="utf-8",
+        )
+    write_human_prompts(
+        prompts_dir=prompts_dir,
+        responses_dir=responses_dir,
+        diff_path=diff_path,
+        human_comments_path=human_comments_path,
+        github_comments_path=github_comments_path,
+        reviewers=reviewers,
+        manifest=manifest,
+        round_number=round_number,
+        previous_review_path=previous_review_path,
+    )
+    return round_dir
 
 
 def make_run_id(head_short: str) -> str:
@@ -165,8 +271,10 @@ def build_manifest(
     changed_files: list[str],
     branch_mode: str,
     branches: dict[str, str],
+    github_repo: str | None,
+    pr_number: int | None,
 ) -> dict[str, object]:
-    return {
+    manifest: dict[str, object] = {
         "run_id": run_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "repo_root": str(repo_root),
@@ -187,19 +295,41 @@ def build_manifest(
             for reviewer in reviewers
         ],
     }
+    if github_repo or pr_number:
+        if not github_repo or not pr_number:
+            raise SystemExit("Use --github-repo and --pr together.")
+        manifest["github"] = {"repo": github_repo, "pr": pr_number}
+    return manifest
+
+
+def read_manifest(run_dir: Path) -> dict[str, object]:
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise SystemExit(f"missing manifest: {manifest_path}")
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def write_manifest(run_dir: Path, manifest: dict[str, object]) -> None:
+    (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    if args.command == "start":
-        return start_review(args)
-    if args.command == "aggregate":
-        return aggregate_review(args)
+    try:
+        if args.command == "start":
+            return start_review(args)
+        if args.command == "new-round":
+            return new_review_round(args)
+        if args.command == "aggregate":
+            return aggregate_review(args)
+        if args.command == "import-github-comments":
+            return import_github_comments(args)
+    except RoundError as exc:
+        raise SystemExit(str(exc)) from exc
     parser.error(f"unknown command: {args.command}")
     return 2
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

@@ -1,9 +1,4 @@
-"""Human-tool prompt generation.
-
-This is the intentionally humble first backend. Each reviewer prompt is a file
-that can be given to a person, pasted into an LLM, or consumed by a future
-worker process. The response schema stays the same either way.
-"""
+﻿"""Human-tool prompt generation."""
 
 from __future__ import annotations
 
@@ -17,8 +12,12 @@ def write_human_prompts(
     prompts_dir: Path,
     responses_dir: Path,
     diff_path: Path,
+    human_comments_path: Path,
+    github_comments_path: Path,
     reviewers: list[ReviewerSpec],
     manifest: dict[str, object],
+    round_number: int,
+    previous_review_path: Path | None = None,
 ) -> None:
     """Write one Markdown prompt and one JSON template per reviewer."""
 
@@ -30,11 +29,35 @@ def write_human_prompts(
                 reviewer=reviewer,
                 diff_path=diff_path,
                 response_path=response_path,
+                human_comments_path=human_comments_path,
+                github_comments_path=github_comments_path,
                 manifest=manifest,
+                round_number=round_number,
+                previous_review_path=previous_review_path,
             ),
             encoding="utf-8",
         )
         response_path.write_text(render_response_template(reviewer), encoding="utf-8")
+
+
+def write_human_comment_template(path: Path, *, round_number: int) -> None:
+    path.write_text(
+        f"""# Human Comments / Round {round_number:03d}
+
+Use this file only when comments are not coming from GitHub UI.
+
+Preferred flow:
+
+1. Leave comments in the GitHub PR conversation or inline review UI.
+2. Run `agent-reviewer import-github-comments ...` to cache them as `github_comments.md`.
+3. Add anything here that should stay local to this run.
+
+## Notes
+
+- 
+""",
+        encoding="utf-8",
+    )
 
 
 def render_prompt(
@@ -42,10 +65,15 @@ def render_prompt(
     reviewer: ReviewerSpec,
     diff_path: Path,
     response_path: Path,
+    human_comments_path: Path,
+    github_comments_path: Path,
     manifest: dict[str, object],
+    round_number: int,
+    previous_review_path: Path | None,
 ) -> str:
     changed_files = manifest.get("changed_files", [])
-    branch = manifest.get("branches", {}).get(reviewer.name) if manifest.get("branches") else None
+    branches = manifest.get("branches") if isinstance(manifest.get("branches"), dict) else {}
+    branch = branches.get(reviewer.name) if branches else None
     questions = "\n".join(f"- {question}" for question in reviewer.questions)
     files = "\n".join(f"- `{path}`" for path in changed_files) or "- No changed files detected."
 
@@ -53,7 +81,15 @@ def render_prompt(
     if branch:
         branch_line = f"\nOptional local branch for this reviewer: `{branch}`\n"
 
-    return f"""# {reviewer.display_name}
+    previous_line = ""
+    if previous_review_path:
+        previous_line = f"Previous round review: `{previous_review_path}`\n"
+
+    github_line = ""
+    if manifest.get("github"):
+        github_line = f"GitHub comments cache: `{github_comments_path}`\n"
+
+    return f"""# {reviewer.display_name} / Round {round_number:03d}
 
 You are acting as the `{reviewer.name}` reviewer for review run `{manifest["run_id"]}`.
 
@@ -63,7 +99,8 @@ Focus:
 Base: `{manifest["base"]}`
 Head: `{manifest["head"]}`
 Diff file: `{diff_path}`
-Response file: `{response_path}`
+Human comments: `{human_comments_path}`
+{github_line}{previous_line}Response file: `{response_path}`
 
 ## Review Questions
 
@@ -101,10 +138,9 @@ Use an empty findings array when there are no issues for this lens.
 
 
 def render_response_template(reviewer: ReviewerSpec) -> str:
-    return f"""{{ 
+    return f"""{{
   "agent": "{reviewer.name}",
   "summary": "",
   "findings": []
 }}
 """
-

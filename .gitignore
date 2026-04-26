@@ -1,4 +1,5 @@
 ﻿.agent-reviews/
+runs/
 __pycache__/
 *.py[cod]
 .pytest_cache/
