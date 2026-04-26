@@ -35,10 +35,22 @@ def run_git(root: Path, args: list[str]) -> str:
     return proc.stdout
 
 
-def repo_root(cwd: Path) -> Path:
-    output = run_git(cwd, ["rev-parse", "--show-toplevel"])
-    return Path(output.strip()).resolve()
+def nearest_git_container(cwd: Path) -> Path:
+    """Return cwd or the nearest parent that contains a .git entry."""
 
+    start = cwd.resolve()
+    if start.is_file():
+        start = start.parent
+    for candidate in (start, *start.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return start
+
+
+def repo_root(cwd: Path) -> Path:
+    initial_root = nearest_git_container(cwd)
+    output = run_git(initial_root, ["rev-parse", "--show-toplevel"])
+    return Path(output.strip()).resolve()
 
 def short_rev(root: Path, ref: str) -> str:
     return run_git(root, ["rev-parse", "--short", ref]).strip()
@@ -127,3 +139,4 @@ def create_agent_branches(
             )
         raise
     return branches
+

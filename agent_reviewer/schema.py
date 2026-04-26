@@ -77,7 +77,7 @@ def load_reports(responses_dir: Path, expected_agents: list[str]) -> ReportLoadR
         path = responses_dir / f"{agent}.json"
         if not path.exists():
             continue
-        raw = path.read_text(encoding="utf-8").strip()
+        raw = path.read_text(encoding="utf-8-sig").strip()
         if not raw:
             continue
         try:
@@ -166,3 +166,4 @@ def _optional_str(value: Any) -> str | None:
     if value in ("", None):
         return None
     return str(value).strip()
+
