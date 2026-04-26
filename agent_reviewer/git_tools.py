@@ -1,0 +1,92 @@
+"""Small git wrapper used by the agent reviewer CLI."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from .agents import ReviewerSpec
+
+
+class GitError(RuntimeError):
+    """Raised when a git command fails."""
+
+
+def run_git(root: Path, args: list[str]) -> str:
+    """Run git in root and return stdout."""
+
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise GitError(f"git {' '.join(args)} failed: {detail}")
+    return proc.stdout
+
+
+def repo_root(cwd: Path) -> Path:
+    output = run_git(cwd, ["rev-parse", "--show-toplevel"])
+    return Path(output.strip()).resolve()
+
+
+def short_rev(root: Path, ref: str) -> str:
+    return run_git(root, ["rev-parse", "--short", ref]).strip()
+
+
+def remote_url(root: Path) -> str | None:
+    try:
+        value = run_git(root, ["remote", "get-url", "origin"]).strip()
+    except GitError:
+        return None
+    return value or None
+
+
+def diff_text(root: Path, base: str, head: str) -> str:
+    return run_git(root, ["diff", "--find-renames", "--find-copies", f"{base}...{head}"])
+
+
+def changed_files(root: Path, base: str, head: str) -> list[str]:
+    output = run_git(
+        root,
+        [
+            "diff",
+            "--name-only",
+            "--diff-filter=ACMRT",
+            f"{base}...{head}",
+        ],
+    )
+    return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def branch_exists(root: Path, name: str) -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", name],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def create_agent_branches(
+    root: Path,
+    run_id: str,
+    reviewers: list[ReviewerSpec],
+    start_point: str,
+) -> dict[str, str]:
+    """Create one local branch per reviewer at start_point."""
+
+    branches: dict[str, str] = {}
+    for reviewer in reviewers:
+        branch_name = f"agent-review/{run_id}/{reviewer.name}"
+        if branch_exists(root, branch_name):
+            raise GitError(f"branch already exists: {branch_name}")
+        run_git(root, ["branch", branch_name, start_point])
+        branches[reviewer.name] = branch_name
+    return branches
+
