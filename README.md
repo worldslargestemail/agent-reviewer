@@ -100,6 +100,8 @@ The publisher adds an invisible round marker and updates the same comment when
 rerun, so repeated publishes refine the round instead of spamming the PR.
 Use `--new-comment` only when you intentionally want another PR comment.
 
+Dogfood note: this repository is safe to review with the tool itself.
+
 ## Start Another Round
 
 ```bash
